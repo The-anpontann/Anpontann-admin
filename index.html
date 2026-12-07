@@ -689,6 +689,13 @@
         background: var(--accent-soft); border-radius: var(--radius);
         padding: 12px 16px; font-size: 13px; margin-bottom: 18px;
       }
+      .fb-rules {
+        background: var(--code-bg); color: var(--code-ink);
+        border-radius: 10px; padding: 10px 12px; margin: 0;
+        overflow-x: auto; font-size: 12.5px; line-height: 1.55;
+        font-family: ui-monospace, Menlo, Consolas, monospace;
+        text-align: left; white-space: pre;
+      }
       .setup-note b { color: var(--accent-deep); }
       .setup-note code { font-family: ui-monospace, monospace; font-size: 12px; background: var(--surface); padding: 1px 6px; border-radius: 6px; }
       /* ===== 2枚パネルレイアウト（akitoの絵の通り：黒背景＋薄紫パネル＋太い紫枠） ===== */
@@ -1031,6 +1038,24 @@
         <div class="setup-note" id="setupNote" hidden>
           いまは<b>デモモード</b>です。この端末の中だけに保存されます。友達と同時編集するには、このファイル上部の
           <code>firebaseConfig</code> に自分のFirebase設定を貼って、GitHub Pagesなどに置いてください。
+        </div>
+
+        <div class="setup-note fb-error-note" id="fbErrorNote" hidden>
+          <p style="margin:0 0 8px"><b>Firebaseに接続できませんでした。</b>いまは、この端末の中だけに保存される動作に切り替えて使えるようにしています（編集はできますが、友達とは共有されません）。</p>
+          <p style="margin:0 0 8px" id="fbErrorReason">原因：データベースのセキュリティルールが読み書きを拒否しています（PERMISSION_DENIED）。firebaseConfigや合言葉の問題ではありません。</p>
+          <p style="margin:0 0 8px">直し方：Firebaseコンソール → プロジェクト「anpontan-admin」→ 左メニューの <b>Realtime Database</b> → <b>「ルール」</b>タブ → いまの内容を消して下のJSONを貼り、<b>「公開」</b>を押してください。そのあとこのページを開き直すと、共有モードで接続されます。</p>
+          <pre class="fb-rules" id="fbRulesText">{
+  "rules": {
+    "anpontan-kanri": {
+      "$room": {
+        ".read": true,
+        ".write": true
+      }
+    }
+  }
+}</pre>
+          <button class="btn-sub" type="button" id="btnCopyRules" style="margin-top:8px">ルールのJSONをコピー</button>
+          <p style="margin:8px 0 0">このルールは、合言葉のハッシュを知っている部屋（anpontan-kanri の下）だけを読み書き可能にします。合言葉そのものは今まで通りどこにも保存されません。</p>
         </div>
 
         <div class="search-box">
@@ -2629,6 +2654,9 @@
           b.classList.toggle("active", b.getAttribute("data-ltab") === tab);
         });
         applySubVisibility();
+        /* 管理者タブは入口フォームも中身もJS生成なので、開くたびに必ず描き直す
+           （描画漏れがあると「なにもない」空タブになってしまうため） */
+        if (panel === "admin") renderAdmin();
         const mainEl = document.getElementById("main");
         if (mainEl) mainEl.scrollTop = 0;
         window.scrollTo(0, 0);
@@ -4081,34 +4109,75 @@
         recordEntryIfPending();
       }
 
+      /* Firebase接続に失敗したときの受け止め先。
+         以前はエラー表示だけで renderAll() を呼ばなかったため、接続できないと
+         管理者タブの入口フォーム（JSで生成）が出ず「なにもない」状態になっていた。
+         ここでは必ずローカル動作に切り替えて全タブを描画し直し、
+         原因と直し方（ルールの貼り替え手順）をダッシュボードに出す。 */
+      let fbFailureHandled = false;
+      function showFbErrorNote(err) {
+        const note = document.getElementById("fbErrorNote");
+        if (!note) return;
+        const denied = !!err && (err.code === "PERMISSION_DENIED" || /permission/i.test(String((err && err.message) || err || "")));
+        const reason = document.getElementById("fbErrorReason");
+        if (reason) {
+          reason.textContent = denied
+            ? "原因：データベースのセキュリティルールが読み書きを拒否しています（PERMISSION_DENIED）。firebaseConfigや合言葉の問題ではありません。"
+            : "原因：Firebaseへ届きませんでした（ネットワーク、またはFirebase側の一時的な問題の可能性）。" + (err && err.message ? "（" + String(err.message) + "）" : "") + " 下のルール設定もあわせて確認してください。";
+        }
+        note.hidden = false;
+      }
+      function handleFirebaseFailure(err) {
+        console.error(err);
+        if (dbRef) { try { dbRef.off(); } catch (e) { console.error(e); } dbRef = null; }
+        if (fbFailureHandled) { showFbErrorNote(err); return; }
+        fbFailureHandled = true;
+        startDemo(); /* ローカルデータを読み込んで renderAll() する（管理者タブも描画される） */
+        setStatus("error", "Firebase接続エラー（この端末のみで動作中）");
+        showFbErrorNote(err);
+      }
+      document.getElementById("btnCopyRules").addEventListener("click", function () {
+        const text = document.getElementById("fbRulesText").textContent;
+        function done(ok) { toast(ok ? "ルールのJSONをコピーしました" : "コピーできませんでした。上のJSONを長押し／選択してコピーしてください"); }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); });
+        } else { done(false); }
+      });
+
       function startFirebase() {
         setStatus("demo", "共有サーバーに接続中…");
+        fbFailureHandled = false;
         try {
           if (!fbAppReady) { firebase.initializeApp(firebaseConfig); fbAppReady = true; }
           dbRef = firebase.database().ref(DB_BASE + roomHash);
         } catch (e) {
-          console.error(e);
-          setStatus("error", "Firebase接続エラー（デモ動作中）");
-          dbRef = null;
-          renderAll();
+          handleFirebaseFailure(e);
           return;
         }
+        /* 最初のデータが届く前でも、まず初期データで全タブを描画しておく。
+           これで接続待ちの間も管理者タブが空っぽにならない（データ到着時に描き直す）。 */
+        renderAll();
         dbRef.on("value", function (snap) {
           const val = snap.val();
           applyingRemote = true;
           if (val == null) {
             state = initialState();
-            dbRef.set(state).catch(function (e) { console.error(e); });
+            dbRef.set(state).catch(function (e) {
+              console.error(e);
+              if (e && (e.code === "PERMISSION_DENIED" || /permission/i.test(String(e.message || "")))) handleFirebaseFailure(e);
+            });
           } else {
             state = normalize(val);
           }
           applyingRemote = false;
+          fbFailureHandled = false;
+          const note = document.getElementById("fbErrorNote");
+          if (note) note.hidden = true;
           setStatus("shared", "共有中（みんなで編集中）");
           renderAll();
           recordEntryIfPending();
         }, function (err) {
-          console.error(err);
-          setStatus("error", "Firebase接続エラー");
+          handleFirebaseFailure(err);
         });
       }
 
@@ -4143,7 +4212,11 @@
         document.body.classList.remove("locked");
         if (firebaseConfig.apiKey) {
           if (typeof firebase !== "undefined") startFirebase();
-          else { setStatus("error", "SDKを読み込めませんでした"); renderAll(); }
+          else {
+            /* SDKが読み込めなかった場合も、ローカル動作で全タブ（管理者タブ含む）を描画する */
+            startDemo();
+            setStatus("error", "SDKを読み込めませんでした（この端末のみで動作中）");
+          }
         } else {
           startDemo();
         }
