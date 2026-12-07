@@ -500,17 +500,41 @@
       .history-editor { color: var(--accent-deep); font-weight: 700; white-space: nowrap; }
       /* バックアップ */
       .backup-row { display: flex; gap: 10px; flex-wrap: wrap; }
-      /* ===== 素材庫 ===== */
-      .folder-bar { display: flex; gap: 7px; flex-wrap: wrap; margin-bottom: 8px; }
-      .folder-chip {
-        font: inherit; font-size: 13px; font-weight: 700;
-        background: var(--surface); color: var(--muted);
-        border: 1.5px solid var(--line); border-radius: 999px;
-        padding: 6px 13px; cursor: pointer; min-height: 36px;
+      /* ===== 素材庫（エクスプローラー方式） ===== */
+      .media-nav { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+      .media-back {
+        font: inherit; font-size: 13px; font-weight: 800;
+        background: var(--surface); color: var(--accent-deep);
+        border: 1.5px solid var(--accent); border-radius: 999px;
+        padding: 7px 14px; cursor: pointer; min-height: 38px; flex: none;
       }
-      .folder-chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
-      html[data-theme="night"] .folder-chip.active { color: #04263f; }
-      @media (prefers-color-scheme: dark) { html[data-theme="standard"] .folder-chip.active { color: #1d1140; } }
+      .media-back:hover { background: var(--accent-soft); }
+      .media-crumbs { display: flex; align-items: center; gap: 1px; flex-wrap: wrap; flex: 1; min-width: 0; }
+      .crumb-btn {
+        font: inherit; font-size: 14.5px; font-weight: 700;
+        background: none; border: none; color: var(--accent-deep);
+        cursor: pointer; padding: 6px 7px; border-radius: 8px; min-height: 36px;
+        overflow-wrap: anywhere; text-align: left;
+      }
+      .crumb-btn:hover { background: var(--accent-soft); }
+      .crumb-btn.current { color: var(--ink); font-weight: 800; cursor: default; }
+      .crumb-btn.current:hover { background: none; }
+      .crumb-sep { color: var(--muted); font-weight: 700; font-size: 13px; flex: none; }
+      .media-folder-actions { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+      .media-search-label { font-size: 14.5px; font-weight: 800; overflow-wrap: anywhere; }
+      .folder-grid:not(:empty) { margin-bottom: 10px; }
+      .folder-tile {
+        font: inherit; text-align: left; color: var(--ink);
+        background: var(--surface); border: 1px solid var(--line);
+        border-radius: var(--radius); padding: 14px 14px 12px;
+        cursor: pointer; display: flex; flex-direction: column; gap: 3px;
+        min-height: 44px;
+      }
+      .folder-tile:hover { border-color: var(--accent); background: var(--accent-soft); }
+      .folder-tile .folder-icon { color: var(--accent); line-height: 0; margin-bottom: 4px; }
+      .folder-tile .folder-icon svg { width: 38px; height: 38px; }
+      .folder-tile-name { font-weight: 800; font-size: 15px; overflow-wrap: anywhere; }
+      .folder-tile-count { font-size: 12.5px; color: var(--muted); font-weight: 700; }
       .folder-tools { display: flex; gap: 7px; flex-wrap: wrap; margin-bottom: 14px; }
       .media-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
       @media (min-width: 640px) { .media-grid { grid-template-columns: repeat(3, 1fr); } }
@@ -830,7 +854,8 @@
         body.sheet-open .right-head .status-pill { min-width: 0; white-space: nowrap; overflow: hidden; }
         body.sheet-open .right-head .status-pill #statusText { overflow: hidden; text-overflow: ellipsis; }
         .icon-btn { min-height: 40px; padding: 7px 12px; }
-        .folder-chip { min-height: 40px; }
+        .crumb-btn { min-height: 40px; }
+        .media-back { min-height: 40px; }
         .mini-btn { min-height: 38px; }
         .btn-toggle { min-height: 40px; }
         .btn-head { min-height: 36px; }
@@ -1186,7 +1211,9 @@
           <h2>素材庫</h2><span class="count" id="mediaCount"></span>
           <button class="btn-add" type="button" data-add="media">＋ URLで追加</button>
         </div>
-        <div class="folder-bar" id="folderBar"></div>
+        <div class="media-nav" id="mediaNav"></div>
+        <input class="filter-input" type="search" id="mediaSearch" placeholder="素材を検索（すべてのフォルダから探します）" />
+        <div class="media-grid folder-grid" id="folderGrid"></div>
         <div class="folder-tools">
           <button class="btn-sub" type="button" id="btnAddFolder">＋ フォルダを作る</button>
           <button class="btn-sub" type="button" id="btnUploadMedia">ファイルから追加</button>
@@ -1809,6 +1836,51 @@
           });
         });
         s.members.forEach(function (m) { if (typeof m.image !== "string") m.image = ""; });
+        // フォルダの階層化：parentId を補い、旧形式の「A/B」という名前のフォルダをサブフォルダに分解する
+        s.mediaFolders.forEach(function (f) {
+          if (typeof f.name !== "string") f.name = String(f.name || "フォルダ");
+          if (f.parentId === undefined) f.parentId = null;
+        });
+        (function () {
+          let guard = 0;
+          let changed = true;
+          while (changed && guard++ < 12) {
+            changed = false;
+            for (let fi = 0; fi < s.mediaFolders.length; fi++) {
+              const f = s.mediaFolders[fi];
+              const slash = f.name.indexOf("/");
+              if (slash < 0) continue;
+              const head = f.name.slice(0, slash).trim();
+              const rest = f.name.slice(slash + 1).trim();
+              if (!head || !rest) { f.name = f.name.replace(/\//g, " ").trim() || "フォルダ"; changed = true; continue; }
+              let parent = null;
+              for (let pi = 0; pi < s.mediaFolders.length; pi++) {
+                const x = s.mediaFolders[pi];
+                if (x !== f && (x.parentId || null) === (f.parentId || null) && x.name === head) { parent = x; break; }
+              }
+              if (!parent) {
+                parent = { id: uid(), name: head, parentId: f.parentId || null, createdAt: f.createdAt || Date.now(), updatedAt: Date.now() };
+                s.mediaFolders.push(parent);
+              }
+              f.parentId = parent.id;
+              f.name = rest;
+              changed = true;
+            }
+          }
+          // 親が無い・循環しているフォルダはトップに戻す
+          const ids = {};
+          s.mediaFolders.forEach(function (f) { ids[f.id] = true; });
+          s.mediaFolders.forEach(function (f) {
+            if (f.parentId && !ids[f.parentId]) f.parentId = null;
+            const seen = {};
+            let cur = f;
+            while (cur && cur.parentId) {
+              if (seen[cur.id]) { f.parentId = null; break; }
+              seen[cur.id] = true;
+              cur = s.mediaFolders.find(function (x) { return x.id === cur.parentId; }) || null;
+            }
+          });
+        })();
         return s;
       }
 
@@ -2259,59 +2331,153 @@
             }).join("");
       }
 
-      /* ===== 素材庫 ===== */
-      let mediaFolderFilter = "all"; // "all" | "none" | folderId
+      /* ===== 素材庫（エクスプローラー方式：フォルダを開いて中を見る） ===== */
+      let mediaPath = []; // 開いているフォルダのIDの並び（空＝素材庫トップ）
+      let mediaQuery = ""; // 素材庫内検索（入力中は全フォルダ横断で表示）
+      const FOLDER_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>';
+      function findFolder(id) {
+        return state.mediaFolders.find(function (x) { return x.id === id; }) || null;
+      }
+      function folderParentId(f) { return f && f.parentId ? f.parentId : null; }
       function folderName(id) {
         if (!id) return "未分類";
-        const f = state.mediaFolders.find(function (x) { return x.id === id; });
+        const f = findFolder(id);
         return f ? f.name : "未分類";
+      }
+      function folderChain(id) { // トップ→…→そのフォルダ の順の配列
+        const chain = [];
+        const seen = {};
+        let cur = id ? findFolder(id) : null;
+        while (cur && !seen[cur.id]) {
+          seen[cur.id] = true;
+          chain.unshift(cur);
+          const p = folderParentId(cur);
+          cur = p ? findFolder(p) : null;
+        }
+        return chain;
+      }
+      function folderPath(id) {
+        if (!id) return "未分類";
+        const names = folderChain(id).map(function (f) { return f.name; });
+        return names.length ? names.join(" ＞ ") : "未分類";
+      }
+      function folderDescendantIds(id) { // 自分＋配下すべてのフォルダID集合（親フォルダ選択の循環防止用）
+        const set = {};
+        if (!id) return set;
+        set[id] = true;
+        let grew = true;
+        while (grew) {
+          grew = false;
+          state.mediaFolders.forEach(function (f) {
+            if (f.parentId && set[f.parentId] && !set[f.id]) { set[f.id] = true; grew = true; }
+          });
+        }
+        return set;
+      }
+      function currentFolderId() { return mediaPath.length ? mediaPath[mediaPath.length - 1] : null; }
+      function childFolders(parentId) {
+        const p = parentId || null;
+        return state.mediaFolders.filter(function (f) { return folderParentId(f) === p; });
+      }
+      function mediaInFolder(folderId) {
+        const p = folderId || null;
+        return state.media.filter(function (m) { return (m.folderId || null) === p; });
+      }
+      function mediaCardHTML(m, showPath) {
+        let linkText = "";
+        if (m.linkKind && m.linkId) {
+          const coll = m.linkKind === "citizen" ? state.citizens : state.members;
+          const target = coll.find(function (x) { return x.id === m.linkId; });
+          linkText = (m.linkKind === "citizen" ? "国民：" : "メンバー：") + (target ? target.name : "（削除済み）");
+        }
+        return '<div class="media-card" data-select="media" data-sid="' + m.id + '"><img class="media-img" src="' + esc(m.url) + '" alt="' + esc(m.name) + '" loading="lazy" onerror="this.style.display=\'none\'">' +
+          '<div class="media-body"><div class="media-name">' + esc(m.name) + '</div>' +
+          '<p class="meta-line">' + esc(showPath ? folderPath(m.folderId) : folderName(m.folderId)) + (linkText ? '／' + esc(linkText) : '') + '</p>' +
+          '<div class="media-actions">' +
+          '<button class="icon-btn" type="button" data-edit="media" data-id="' + m.id + '">編集</button>' +
+          '<button class="icon-btn danger" type="button" data-del="media" data-id="' + m.id + '">削除</button>' +
+          '</div></div></div>';
       }
       function renderMedia() {
         document.getElementById("mediaCount").textContent = state.media.length + "枚";
-        const bar = document.getElementById("folderBar");
-        let chips = '<button class="folder-chip' + (mediaFolderFilter === "all" ? " active" : "") + '" type="button" data-folder-filter="all">すべて（' + state.media.length + '）</button>' +
-          '<button class="folder-chip' + (mediaFolderFilter === "none" ? " active" : "") + '" type="button" data-folder-filter="none">未分類（' + state.media.filter(function (m) { return !m.folderId; }).length + '）</button>';
-        chips += state.mediaFolders.map(function (f) {
-          const n = state.media.filter(function (m) { return m.folderId === f.id; }).length;
-          return '<button class="folder-chip' + (mediaFolderFilter === f.id ? " active" : "") + '" type="button" data-folder-filter="' + f.id + '">' + esc(f.name) + '（' + n + '）</button>';
-        }).join("");
-        if (mediaFolderFilter !== "all" && mediaFolderFilter !== "none") {
-          chips += '<span style="display:inline-flex;gap:6px;align-items:center">' +
-            '<button class="icon-btn" type="button" data-edit="folder" data-id="' + mediaFolderFilter + '">フォルダ名変更</button>' +
-            '<button class="icon-btn danger" type="button" data-del="folder" data-id="' + mediaFolderFilter + '">フォルダ削除</button></span>';
+        // 消えたフォルダがパスに混ざっていたら、そこで切り取る
+        const validPath = [];
+        for (let i = 0; i < mediaPath.length; i++) {
+          if (findFolder(mediaPath[i])) validPath.push(mediaPath[i]); else break;
         }
-        bar.innerHTML = chips;
-
-        const list = state.media.filter(function (m) {
-          if (mediaFolderFilter === "all") return true;
-          if (mediaFolderFilter === "none") return !m.folderId;
-          return m.folderId === mediaFolderFilter;
-        });
+        mediaPath = validPath;
+        const nav = document.getElementById("mediaNav");
+        const folderGrid = document.getElementById("folderGrid");
         const grid = document.getElementById("mediaGrid");
         const note = document.getElementById("mediaNote");
+        const q = mediaQuery.trim();
+        const searching = q !== "";
+        const curId = currentFolderId();
+
+        if (searching) {
+          const hits = state.media.filter(function (m) { return String(m.name || "").indexOf(q) >= 0; });
+          nav.innerHTML = '<span class="media-search-label">「' + esc(q) + '」の検索結果（全フォルダ）</span>' +
+            '<span style="color:var(--muted);font-size:13px;font-weight:700">' + hits.length + '件</span>';
+          folderGrid.innerHTML = "";
+          if (hits.length === 0) {
+            grid.innerHTML = "";
+            note.hidden = false;
+            note.textContent = "「" + q + "」に合う素材は見つかりませんでした。";
+          } else {
+            note.hidden = true;
+            grid.innerHTML = hits.map(function (m) { return mediaCardHTML(m, true); }).join("");
+          }
+          return;
+        }
+
+        // パンくず＋戻る＋今開いているフォルダの操作
+        let navHTML = "";
+        if (mediaPath.length > 0) {
+          navHTML += '<button class="media-back" type="button" data-media-back="1">← 戻る</button>';
+        }
+        navHTML += '<nav class="media-crumbs" aria-label="今いるフォルダ">';
+        navHTML += '<button class="crumb-btn' + (mediaPath.length === 0 ? " current" : "") + '" type="button" data-media-crumb="0">素材庫</button>';
+        mediaPath.forEach(function (fid, i) {
+          const f = findFolder(fid);
+          navHTML += '<span class="crumb-sep">＞</span>' +
+            '<button class="crumb-btn' + (i === mediaPath.length - 1 ? " current" : "") + '" type="button" data-media-crumb="' + (i + 1) + '">' + esc(f ? f.name : "") + '</button>';
+        });
+        navHTML += '</nav>';
+        if (curId) {
+          navHTML += '<span class="media-folder-actions">' +
+            '<button class="icon-btn" type="button" data-edit="folder" data-id="' + curId + '">フォルダ名変更</button>' +
+            '<button class="icon-btn danger" type="button" data-del="folder" data-id="' + curId + '">フォルダ削除</button></span>';
+        }
+        nav.innerHTML = navHTML;
+
+        // この階層にあるフォルダの一覧
+        const subs = childFolders(curId);
+        folderGrid.innerHTML = subs.map(function (f) {
+          const nMedia = mediaInFolder(f.id).length;
+          const nSub = childFolders(f.id).length;
+          let count = "素材" + nMedia + "件";
+          if (nSub > 0) count += "・フォルダ" + nSub + "個";
+          return '<button class="folder-tile" type="button" data-media-open="' + f.id + '">' +
+            '<span class="folder-icon">' + FOLDER_ICON + '</span>' +
+            '<span class="folder-tile-name">' + esc(f.name) + '</span>' +
+            '<span class="folder-tile-count">' + count + '</span></button>';
+        }).join("");
+
+        // この階層の素材だけ（トップでは、どのフォルダにも入っていない素材）
+        const list = mediaInFolder(curId);
         if (list.length === 0) {
           grid.innerHTML = "";
-          note.hidden = false;
-          note.textContent = state.media.length === 0
-            ? "素材がまだありません。「＋ URLで追加」「ファイルから追加」「ZIPから追加」で登録できます。"
-            : "このフォルダには素材がありません。";
+          if (subs.length > 0) {
+            note.hidden = true;
+          } else {
+            note.hidden = false;
+            note.textContent = state.media.length === 0 && state.mediaFolders.length === 0
+              ? "素材がまだありません。「＋ URLで追加」「ファイルから追加」「ZIPから追加」で登録できます。"
+              : (curId ? "このフォルダには素材がありません。" : "どのフォルダにも入っていない素材はありません。");
+          }
         } else {
           note.hidden = true;
-          grid.innerHTML = list.map(function (m) {
-            let linkText = "";
-            if (m.linkKind && m.linkId) {
-              const coll = m.linkKind === "citizen" ? state.citizens : state.members;
-              const target = coll.find(function (x) { return x.id === m.linkId; });
-              linkText = (m.linkKind === "citizen" ? "国民：" : "メンバー：") + (target ? target.name : "（削除済み）");
-            }
-            return '<div class="media-card" data-select="media" data-sid="' + m.id + '"><img class="media-img" src="' + esc(m.url) + '" alt="' + esc(m.name) + '" loading="lazy" onerror="this.style.display=\'none\'">' +
-              '<div class="media-body"><div class="media-name">' + esc(m.name) + '</div>' +
-              '<p class="meta-line">' + esc(folderName(m.folderId)) + (linkText ? '／' + esc(linkText) : '') + '</p>' +
-              '<div class="media-actions">' +
-              '<button class="icon-btn" type="button" data-edit="media" data-id="' + m.id + '">編集</button>' +
-              '<button class="icon-btn danger" type="button" data-del="media" data-id="' + m.id + '">削除</button>' +
-              '</div></div></div>';
-          }).join("");
+          grid.innerHTML = list.map(function (m) { return mediaCardHTML(m, false); }).join("");
         }
       }
 
@@ -2487,7 +2653,7 @@
           body += '<div class="md-body">' + renderMarkdown(item.body) + '</div>';
         } else if (kind === "media") {
           if (item.url) body += '<img class="detail-img" src="' + esc(item.url) + '" alt="' + esc(item.name) + '" onerror="this.style.display=\'none\'">';
-          rows += dRow("フォルダ", folderName(item.folderId));
+          rows += dRow("フォルダ", folderPath(item.folderId));
           if (item.linkKind && item.linkId) {
             const coll = item.linkKind === "citizen" ? state.citizens : state.members;
             const t = coll.find(function (x) { return x.id === item.linkId; });
@@ -2698,7 +2864,7 @@
         link: [["title", "タイトル"], ["url", "URL"]],
         doc: [["title", "タイトル"], ["body", "本文"]],
         media: [["name", "名前"], ["url", "画像URL"], ["folderId", "フォルダ"], ["linkKind", "リンク先の種類"], ["linkId", "リンク先"]],
-        folder: [["name", "フォルダ名"]],
+        folder: [["name", "フォルダ名"], ["parentId", "親フォルダ"]],
         poll: [["question", "質問"], ["closed", "状態"]]
       };
       let editing = null; // {kind, id|null}
@@ -2787,7 +2953,7 @@
         }
         if (kind === "media") {
           const isData = typeof item.url === "string" && item.url.indexOf("data:") === 0;
-          const folderOpts = [{ value: "", label: "未分類" }].concat(state.mediaFolders.map(function (f) { return { value: f.id, label: f.name }; }));
+          const folderOpts = [{ value: "", label: "未分類（素材庫トップ）" }].concat(state.mediaFolders.map(function (f) { return { value: f.id, label: folderPath(f.id) }; }));
           return fieldText("name", "名前", item.name || "") +
             (isData
               ? '<div class="field"><label>画像</label><p class="meta-line">ファイルから登録した画像です（URLの変更はできません）</p></div>'
@@ -2797,7 +2963,12 @@
             '<div class="field"><label for="f_linkId">リンク先</label><select id="f_linkId" name="linkId"></select></div>';
         }
         if (kind === "folder") {
-          return fieldText("name", "フォルダ名", item.name || "");
+          const excl = folderDescendantIds(item.id || null);
+          const parentOpts = [{ value: "", label: "素材庫トップ" }].concat(
+            state.mediaFolders.filter(function (f) { return !excl[f.id]; })
+              .map(function (f) { return { value: f.id, label: folderPath(f.id) }; }));
+          return fieldText("name", "フォルダ名", item.name || "") +
+            fieldSelect("parentId", "親フォルダ（サブフォルダにする場合）", parentOpts, item.parentId || "");
         }
         if (kind === "announce") {
           return fieldText("text", "お知らせ（みんなへの一言）", state.announcement || "", { textarea: true, optional: true, placeholder: "空欄にするとバナーは「まだありません」表示になります" });
@@ -2913,7 +3084,11 @@
         const item = id && coll ? coll.find(function (x) { return x.id === id; }) : null;
         editing = { kind: kind, id: id || null, item: item };
         document.getElementById("formTitle").textContent = (id ? "編集：" : "追加：") + KIND_LABEL[kind];
-        document.getElementById("formFields").innerHTML = formHTML(kind, item);
+        // 新規追加のときは、今開いているフォルダを初期値にする
+        let formItem = item;
+        if (!item && kind === "media") formItem = { folderId: currentFolderId() || "" };
+        if (!item && kind === "folder") formItem = { parentId: currentFolderId() || "" };
+        document.getElementById("formFields").innerHTML = formHTML(kind, formItem);
         const fBack = document.getElementById("formBack");
         if (fBack) fBack.hidden = !(!isLegacy() && currentTab === "people" && (kind === "citizen" || kind === "member"));
         rightMode = "form";
@@ -2960,7 +3135,8 @@
         if (kind === "anniversary" && name === "year" && !v) return "（空）";
         if (kind === "memo" && name === "resolved") return (v === true || v === "done") ? "解決済み" : "未解決";
         if (kind === "poll" && name === "closed") return (v === true || v === "closed") ? "締切" : "投票中";
-        if (kind === "media" && name === "folderId") return folderName(v);
+        if (kind === "media" && name === "folderId") return folderPath(v);
+        if (kind === "folder" && name === "parentId") return v ? folderPath(v) : "素材庫トップ";
         if (kind === "media" && name === "linkKind") return v === "citizen" ? "国民" : (v === "member" ? "メンバー" : "リンクしない");
         if (kind === "media" && name === "linkId") {
           const kindSel = document.getElementById("f_linkKind");
@@ -3099,6 +3275,8 @@
         } else if (kind === "folder") {
           item.name = String(fd.get("name") || "").trim();
           if (!item.name) { fail("フォルダ名を入力してください"); return; }
+          const pVal = String(fd.get("parentId") || "");
+          item.parentId = (pVal && pVal !== item.id && !folderDescendantIds(item.id)[pVal]) ? pVal : null;
         } else if (kind === "poll") {
           item.question = String(fd.get("question") || "").trim();
           const oldChoices = Array.isArray(item.choices) ? item.choices : [];
@@ -3135,7 +3313,9 @@
         pendingDelete = { kind: kind, id: id };
         document.getElementById("confirmTitle").textContent = KIND_LABEL[kind] + "を削除";
         let extra = "";
-        if (kind === "folder") extra = " 中の素材は「未分類」に移ります。";
+        if (kind === "folder") extra = item.parentId
+          ? " 中の素材とサブフォルダは、親フォルダ「" + folderName(item.parentId) + "」へ移ります。"
+          : " 中の素材は「未分類」に、サブフォルダは素材庫トップへ移ります。";
         document.getElementById("confirmText").textContent = "「" + itemDisplayName(kind, item) + "」を削除しますか？ この操作は取り消せません。" + extra;
         document.getElementById("confirmOk").textContent = "削除する";
         document.getElementById("confirmBackdrop").classList.add("open");
@@ -3184,8 +3364,12 @@
           const removed = coll[idx];
           coll.splice(idx, 1);
           if (kind === "folder") {
-            state.media.forEach(function (m) { if (m.folderId === removed.id) m.folderId = null; });
-            if (mediaFolderFilter === removed.id) mediaFolderFilter = "all";
+            // 中の素材とサブフォルダは、消したフォルダの親フォルダへ移す（トップのフォルダなら未分類／トップへ）
+            const upTo = removed.parentId || null;
+            state.media.forEach(function (m) { if (m.folderId === removed.id) m.folderId = upTo; });
+            state.mediaFolders.forEach(function (f) { if ((f.parentId || null) === removed.id) f.parentId = upTo; });
+            const pi = mediaPath.indexOf(removed.id);
+            if (pi >= 0) mediaPath = mediaPath.slice(0, pi);
           }
           logHistory(KIND_LABEL[kind] + "「" + itemDisplayName(kind, removed) + "」を削除しました");
         }
@@ -3239,8 +3423,16 @@
         }
         const od = e.target.closest("[data-opendoc]");
         if (od) { selectItem("doc", od.getAttribute("data-opendoc")); return; }
-        const ff = e.target.closest("[data-folder-filter]");
-        if (ff) { mediaFolderFilter = ff.getAttribute("data-folder-filter"); renderMedia(); return; }
+        const fo = e.target.closest("[data-media-open]");
+        if (fo) {
+          const fid = fo.getAttribute("data-media-open");
+          if (findFolder(fid)) { mediaPath = folderChain(fid).map(function (f) { return f.id; }); renderMedia(); }
+          return;
+        }
+        const fc = e.target.closest("[data-media-crumb]");
+        if (fc) { mediaPath = mediaPath.slice(0, parseInt(fc.getAttribute("data-media-crumb"), 10) || 0); renderMedia(); return; }
+        const fb = e.target.closest("[data-media-back]");
+        if (fb) { mediaPath = mediaPath.slice(0, -1); renderMedia(); return; }
         const goto = e.target.closest("[data-goto]");
         if (goto) {
           let gTab = goto.getAttribute("data-goto");
@@ -3329,6 +3521,12 @@
           return '<button class="search-hit" type="button" data-goto="' + h.tab + '" data-goto-kind="' + h.kind + '" data-goto-id="' + h.id + '"><span class="tab-tag">' + esc(h.tabLabel) + '</span><span class="hit-title">' + esc(h.title) + '</span>' +
             (h.snip ? '<div class="hit-snip">' + esc(h.snip) + '</div>' : '') + '</button>';
         }).join("");
+      });
+
+      /* 素材庫内検索（全フォルダ横断） */
+      document.getElementById("mediaSearch").addEventListener("input", function (e) {
+        mediaQuery = e.target.value;
+        renderMedia();
       });
 
       /* 辞書検索 */
@@ -3546,7 +3744,7 @@
             id: uid(),
             name: file.name.replace(/\.[^.]+$/, "") || "画像",
             url: dataUrl,
-            folderId: (mediaFolderFilter !== "all" && mediaFolderFilter !== "none") ? mediaFolderFilter : null,
+            folderId: currentFolderId(),
             linkKind: "",
             linkId: "",
             size: file.size,
@@ -3607,16 +3805,22 @@
           function ensureFolder(dirPath) {
             if (!dirPath) return null;
             if (Object.prototype.hasOwnProperty.call(folderIdByPath, dirPath)) return folderIdByPath[dirPath];
-            const found = state.mediaFolders.find(function (f) { return f.name === dirPath; });
-            let fid;
-            if (found) {
-              fid = found.id;
-            } else {
-              fid = uid();
-              state.mediaFolders.push({ id: fid, name: dirPath, createdAt: Date.now(), updatedAt: Date.now() });
-            }
-            folderIdByPath[dirPath] = fid;
-            return fid;
+            // ZIP内の階層（A/B/C）をそのままサブフォルダとして再現する
+            const segs = dirPath.split("/").map(function (s) { return s.trim(); }).filter(function (s) { return s !== ""; });
+            let parentId = null;
+            let acc = "";
+            segs.forEach(function (seg) {
+              acc = acc ? acc + "/" + seg : seg;
+              if (Object.prototype.hasOwnProperty.call(folderIdByPath, acc)) { parentId = folderIdByPath[acc]; return; }
+              let found = state.mediaFolders.find(function (f) { return (f.parentId || null) === parentId && f.name === seg; });
+              if (!found) {
+                found = { id: uid(), name: seg, parentId: parentId, createdAt: Date.now(), updatedAt: Date.now() };
+                state.mediaFolders.push(found);
+              }
+              folderIdByPath[acc] = found.id;
+              parentId = found.id;
+            });
+            return parentId;
           }
           function step() {
             if (idx >= imgEntries.length) {
@@ -3679,7 +3883,9 @@
           return um ? um[1].toLowerCase() : "png";
         }
         const jobs = state.media.map(function (m) {
-          const folder = folderName(m.folderId).replace(/[\\/:*?"<>|]/g, "_");
+          const folder = m.folderId
+            ? folderChain(m.folderId).map(function (f) { return String(f.name).replace(/[\\/:*?"<>|]/g, "_"); }).join("/")
+            : "未分類";
           let base = (m.name || "image").replace(/[\\/:*?"<>|]/g, "_");
           let fname = folder + "/" + base + "." + extOf(m);
           if (usedNames[fname]) { base += "_" + m.id.slice(-4); fname = folder + "/" + base + "." + extOf(m); }
