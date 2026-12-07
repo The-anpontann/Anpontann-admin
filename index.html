@@ -1190,8 +1190,10 @@
         <div class="folder-tools">
           <button class="btn-sub" type="button" id="btnAddFolder">＋ フォルダを作る</button>
           <button class="btn-sub" type="button" id="btnUploadMedia">ファイルから追加</button>
+          <button class="btn-sub" type="button" id="btnZipImport">ZIPから追加</button>
           <button class="btn-sub" type="button" id="btnZip">フォルダごとZIPで保存</button>
           <input type="file" id="mediaFile" accept="image/*" hidden />
+          <input type="file" id="zipFile" accept=".zip,application/zip,application/x-zip-compressed" hidden />
         </div>
         <div class="media-grid" id="mediaGrid"></div>
         <p class="empty-note" id="mediaNote" hidden></p>
@@ -2291,7 +2293,7 @@
           grid.innerHTML = "";
           note.hidden = false;
           note.textContent = state.media.length === 0
-            ? "素材がまだありません。「＋ URLで追加」か「ファイルから追加」で登録できます。"
+            ? "素材がまだありません。「＋ URLで追加」「ファイルから追加」「ZIPから追加」で登録できます。"
             : "このフォルダには素材がありません。";
         } else {
           note.hidden = true;
@@ -3559,6 +3561,106 @@
         };
         reader.onerror = function () { toast("ファイルを読み込めませんでした"); };
         reader.readAsDataURL(file);
+      });
+
+      /* ZIPから一括追加：中の画像をすべて素材に登録し、ZIP内のフォルダ構成を素材庫のフォルダとして再現する */
+      document.getElementById("btnZipImport").addEventListener("click", function () {
+        document.getElementById("zipFile").click();
+      });
+      document.getElementById("zipFile").addEventListener("change", function (e) {
+        const file = e.target.files[0];
+        e.target.value = "";
+        if (!file) return;
+        if (typeof JSZip === "undefined") {
+          toast("ZIP用ライブラリを読み込めませんでした（ネット接続を確認してください）");
+          return;
+        }
+        const IMG_MIME = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", svg: "image/svg+xml", webp: "image/webp", gif: "image/gif" };
+        function setProgress(text, sub) {
+          document.getElementById("busyText").textContent = text;
+          document.getElementById("busySub").textContent = sub || "";
+          document.getElementById("busyActions").hidden = true;
+          document.getElementById("busyBackdrop").classList.add("open");
+        }
+        function finishImport(text, sub) {
+          document.getElementById("busyText").textContent = text;
+          document.getElementById("busySub").textContent = sub || "";
+          document.getElementById("busyActions").hidden = false;
+          document.getElementById("busyBackdrop").classList.add("open");
+        }
+        setProgress("ZIPを開いています…", file.name);
+        JSZip.loadAsync(file).then(function (zip) {
+          const imgEntries = [];
+          let skipped = 0;
+          zip.forEach(function (relPath, entry) {
+            if (entry.dir) return;
+            const parts = entry.name.split("/");
+            const base = parts[parts.length - 1];
+            const m = /\.([a-z0-9]+)$/i.exec(base);
+            const ext = m ? m[1].toLowerCase() : "";
+            if (entry.name.indexOf("__MACOSX/") === 0 || !IMG_MIME[ext]) { skipped++; return; }
+            imgEntries.push({ entry: entry, base: base, ext: ext, dirPath: parts.slice(0, -1).join("/") });
+          });
+          let added = 0;
+          let idx = 0;
+          const folderIdByPath = {};
+          function ensureFolder(dirPath) {
+            if (!dirPath) return null;
+            if (Object.prototype.hasOwnProperty.call(folderIdByPath, dirPath)) return folderIdByPath[dirPath];
+            const found = state.mediaFolders.find(function (f) { return f.name === dirPath; });
+            let fid;
+            if (found) {
+              fid = found.id;
+            } else {
+              fid = uid();
+              state.mediaFolders.push({ id: fid, name: dirPath, createdAt: Date.now(), updatedAt: Date.now() });
+            }
+            folderIdByPath[dirPath] = fid;
+            return fid;
+          }
+          function step() {
+            if (idx >= imgEntries.length) {
+              if (added > 0) {
+                logHistory("ZIPから素材を" + added + "件追加しました");
+                save();
+              }
+              renderAll();
+              finishImport("取り込みが終わりました", added + "件追加・" + skipped + "件スキップ");
+              return;
+            }
+            const job = imgEntries[idx];
+            idx++;
+            setProgress("ZIPから取り込み中…", idx + " / " + imgEntries.length + " 件");
+            job.entry.async("arraybuffer").then(function (buf) {
+              const bytes = new Uint8Array(buf);
+              let bin = "";
+              const CHUNK = 0x8000;
+              for (let i = 0; i < bytes.length; i += CHUNK) {
+                bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+              }
+              const now = Date.now();
+              state.media.push({
+                id: uid(),
+                name: job.base.replace(/\.[^.]+$/, "") || "画像",
+                url: "data:" + IMG_MIME[job.ext] + ";base64," + btoa(bin),
+                folderId: ensureFolder(job.dirPath),
+                linkKind: "",
+                linkId: "",
+                size: bytes.length,
+                createdAt: now,
+                updatedAt: now
+              });
+              added++;
+              step();
+            }).catch(function () {
+              skipped++;
+              step();
+            });
+          }
+          step();
+        }).catch(function () {
+          finishImport("ZIPを開けませんでした", "ZIPファイルではないか、壊れている可能性があります");
+        });
       });
 
       document.getElementById("btnZip").addEventListener("click", function () {
